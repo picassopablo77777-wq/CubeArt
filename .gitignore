@@ -12,3 +12,6 @@ Thumbs.db
 sim_out/
 tools/cubesim/obj/
 tools/cubesim/*.exe
+
+# Особисті налаштування (пароль Wi‑Fi кубика)
+main/secrets.h

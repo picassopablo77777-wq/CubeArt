@@ -132,6 +132,28 @@ int face_up(Vec3 up, float min_cos) {
     return best;
 }
 
+bool FlipSelector::update(Vec3 up, uint32_t now_ms, uint8_t *level) {
+    int f = face_up(up, FLIP_FACE_COS);
+    if (f != candidate_) {
+        candidate_ = f;
+        since_ms_ = now_ms;
+    }
+    // Зійшли з грані (нахилили, поставили на кут) — запам'ятовуємо коли
+    if (on_face_ && f != last_face_) {
+        on_face_ = false;
+        left_ms_ = now_ms;
+    }
+    if (candidate_ < 0 || now_ms - since_ms_ < FLIP_STABLE_MS) return false;
+    if (on_face_) return false;                         // уже стоїть на цій грані
+
+    int prev = last_face_;
+    bool flip = prev >= 0 && prev != candidate_ && now_ms - left_ms_ < FLIP_WINDOW_MS;
+    last_face_ = candidate_;
+    on_face_ = true;
+    if (flip) *level = (uint8_t)candidate_;
+    return flip;
+}
+
 bool FaceTracker::update(Vec3 up, uint32_t now_ms) {
     int f = face_up(up);
     if (f != candidate_) {

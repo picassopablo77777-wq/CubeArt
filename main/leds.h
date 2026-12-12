@@ -32,3 +32,16 @@ void draw_digit_all_faces(int number, Color c);
 Color hsv2rgb(uint16_t h, uint8_t s, uint8_t v);           // s, v в процентах
 float gamma_decode(float c);                               // 0..255 -> линейная яркость 0..1
 uint8_t gamma_encode(float linear);                        // линейная яркость 0..1 -> 0..255
+
+// --- Flash і стрічка ---
+// Поки йде читання/запис flash, переривання, що дописують дані на стрічку, стоять,
+// і кадр рветься (засвічуються випадкові світлодіоди). Тому операції з flash
+// (NVS, OTA, старт Wi‑Fi) не перетинаються з передачею кадру: беріть FlashGuard.
+void leds_flash_lock();
+void leds_flash_unlock();
+struct FlashGuard {
+    FlashGuard() { leds_flash_lock(); }
+    ~FlashGuard() { leds_flash_unlock(); }
+    FlashGuard(const FlashGuard &) = delete;
+    FlashGuard &operator=(const FlashGuard &) = delete;
+};

@@ -1,7 +1,16 @@
-# Минимальная конфигурация проекта (ESP-IDF 5.5).
+# Минимальная конфигурация проекта (ESP-IDF 6.1).
 # sdkconfig генерируется из этого файла автоматически и в git не хранится.
 CONFIG_IDF_TARGET="esp32c3"
-CONFIG_ESPTOOLPY_FLASHSIZE_2MB=y
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
 
 # Релизная оптимизация вместо отладочной -Og
 CONFIG_COMPILER_OPTIMIZATION_PERF=y
+
+# Таймер 1 мс: стрічка оновлюється кожні 3 мс (без мерехтіння), затримки точні
+CONFIG_FREERTOS_HZ=1000
+
+# Дві копії прошивки (оновлення через Wi‑Fi) — див. partitions.csv
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+# Якщо нова прошивка не стартувала нормально — повернутися до попередньої
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y

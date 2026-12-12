@@ -17,6 +17,9 @@
 #include "modes.h"
 #include "power.h"
 #include "settings.h"
+#include "tunables.h"
+#include "web.h"
+#include "esp_ota_ops.h"
 
 static const char *TAG = "cube";
 
@@ -90,22 +93,22 @@ static void start_imu(bool force_calibration) {
 
 static void task_cube(void *) {
     start_imu(calibration_requested_at_boot());
+    // Датчик запустився — прошивка робоча. Без цього після оновлення через Wi‑Fi
+    // наступне перезавантаження повернуло б попередню версію.
+    {
+        FlashGuard guard;
+        esp_ota_mark_app_valid_cancel_rollback();
+    }
 
     static GravityMode gravity;
-    static DiceMode dice(false);
-    static DiceMode backgammon(true);
-    static YesNoMode yesno;
-    static SnakeMode snake;
     static LampMode lamp;
-    static LevelMode level;
-    static LiquidMode liquid;
+    static RainbowMode rainbow;
+    static YesNoMode yesno;
 #if SCREENSAVER_TEST
     static ScreensaverTestMode screensaver_test;
     Mode *const modes[] = {&screensaver_test};
 #else
-    // Сначала неигровые режимы, потом игры
-    Mode *const modes[] = {&gravity, &lamp, &level, &liquid,
-                           &dice, &backgammon, &yesno, &snake};
+    Mode *const modes[] = {&gravity, &lamp, &rainbow, &yesno};
 #endif
     const uint8_t mode_count = sizeof(modes) / sizeof(modes[0]);
 
@@ -113,22 +116,22 @@ static void task_cube(void *) {
     if (!settings_load_mode(&mode) || mode >= mode_count) mode = 0;
     ESP_LOGI(TAG, "старт в режиме %s", modes[mode]->name());
 
+    static const char *names[sizeof(modes) / sizeof(modes[0])];
+    for (int i = 0; i < mode_count; i++) names[i] = modes[i]->name();
+    web_set_modes(names, mode_count);
+
     bool mode_entered = false;
     bool save_pending = false;
     uint32_t last_switch_ms = 0;
+    int clicks = 0;
+    uint32_t first_click_ms = 0;
+    uint8_t mode_before_clicks = mode;
 
     float brightness = BRIGHT_ACTIVE;
     Quat q_prev = {1, 0, 0, 0};
     bool have_prev = false;
     int linacc_hits = 0;
 
-    // Заставка — общая для всех неигровых режимов (idle_allowed)
-    static IdleEffects idle_fx;
-    bool idle = false;
-    uint32_t still_since = now_ms(), idle_change_ms = 0;
-    Vec3 still_ref = {0, 0, 1};
-    bool have_ref = false;
-    int motion_hits = 0, acc_hits = 0;
 
     Frame frame = {};
     bool have_frame = false;
@@ -139,18 +142,45 @@ static void task_cube(void *) {
 
         // ---- Кнопка (долгое нажатие выключает куб внутри power_poll_button)
         if (power_poll_button() == BTN_SHORT) {
-            if (idle) {
-                // из заставки нажатие только будит, режим не меняется
-                still_since = now;
+            // Потрійне натискання — Wi‑Fi. Перші два натискання вже перемкнули режим,
+            // тому повертаємо той, що був до них.
+            if (now - first_click_ms > TRIPLE_CLICK_MS) clicks = 0;
+            if (clicks == 0) {
+                first_click_ms = now;
+                mode_before_clicks = mode;
+            }
+            if (++clicks >= 3) {
+                clicks = 0;
+                bool turning_on = !web_is_on();
+                ESP_LOGI(TAG, "потрійне натискання: Wi‑Fi %s", turning_on ? "вмикаю" : "вимикаю");
+                web_toggle();
+                fill_all_faces(turning_on ? Color{0, 90, 255} : Color{255, 60, 0});
+                leds_show_now(BRIGHT_SERVICE);
+                vTaskDelay(pdMS_TO_TICKS(700));
+                if (mode != mode_before_clicks) {
+                    mode = mode_before_clicks;
+                    save_pending = true;
+                    last_switch_ms = now;
+                }
+                mode_entered = false;
             } else if (!(mode_entered && modes[mode]->on_button())) {
                 mode = (mode + 1) % mode_count;
                 mode_entered = false;
                 save_pending = true;
                 last_switch_ms = now;
-                still_since = now;
                 ESP_LOGI(TAG, "режим %s", modes[mode]->name());
             }
         }
+        // ---- Режим, обраний у веб-інтерфейсі
+        int req = web_take_mode_request();
+        if (req >= 0 && req < mode_count && req != mode) {
+            mode = req;
+            mode_entered = false;
+            save_pending = true;
+            last_switch_ms = now;
+            ESP_LOGI(TAG, "режим %s (з веб)", modes[mode]->name());
+        }
+        web_set_current_mode(mode);
         if (save_pending && now - last_switch_ms > SETTINGS_SAVE_DELAY_MS) {
             settings_save_mode(mode);
             save_pending = false;
@@ -177,17 +207,6 @@ static void task_cube(void *) {
             frame = {now, s.q, rotate_vector({0, 0, 1}, quat_conj(s.q)), s.lin_acc, motion, shake};
             have_frame = true;
 
-            // Куб тронули: наклон от положения покоя или несколько кадров движения/толчка.
-            // Одиночный выброс датчика больше не будит куб.
-            if (!have_ref) { still_ref = frame.up; have_ref = true; }
-            motion_hits = motion > MOVE_THRESHOLD ? motion_hits + 1 : 0;
-            acc_hits = s.lin_acc_g > IDLE_LINACC_G ? acc_hits + 1 : 0;
-            if (vec_dot(frame.up, still_ref) < IDLE_TILT_COS || motion_hits >= IDLE_MOVE_FRAMES ||
-                acc_hits >= IDLE_MOVE_FRAMES) {
-                still_ref = frame.up;
-                still_since = now;
-            }
-
             static bool up_logged = false;
             if (!up_logged && now > 3000) {     // для проверки раскладки: какая грань сверху
                 up_logged = true;
@@ -203,7 +222,7 @@ static void task_cube(void *) {
                 have_prev = false;
             }
             if (!have_frame || now - last_frame_ms < FRAME_DELAY_MS) {
-                vTaskDelay(1);
+                vTaskDelay(pdMS_TO_TICKS(2));
                 continue;
             }
             frame.now_ms = now;
@@ -213,38 +232,12 @@ static void task_cube(void *) {
         last_frame_ms = now;
         RenderParams rp;
 
-        // ---- Заставка
-        bool want_idle = modes[mode]->idle_allowed() && now - still_since > IDLE_TIMEOUT_MS;
-        if (want_idle && !idle) {
-            IdleEffect e = (IdleEffect)(esp_random() % IDLE_EFFECT_COUNT);
-            // «Рубик» в гравитации перемешивает текущие цвета граней
-            idle_fx.start(e, now, !(e == IDLE_RUBIK && modes[mode] == &gravity));
-            idle_change_ms = now;
-            ESP_LOGI(TAG, "заставка: %s", idle_effect_name(e));
-        } else if (want_idle && now - idle_change_ms > IDLE_CHANGE_INTERVAL_MS) {
-            IdleEffect e;
-            do { e = (IdleEffect)(esp_random() % IDLE_EFFECT_COUNT); } while (e == idle_fx.current());
-            idle_fx.start(e, now, true);
-            idle_change_ms = now;
-            ESP_LOGI(TAG, "заставка: %s", idle_effect_name(e));
-        } else if (!want_idle && idle) {
-            mode_entered = false;                // режим начинает заново с текущего положения
-            ESP_LOGI(TAG, "проснулся (сбросов FIFO: %lu)", (unsigned long)imu_reset_count());
+        // ---- Режим (заставок немає)
+        if (!mode_entered) {
+            modes[mode]->enter(frame);
+            mode_entered = true;
         }
-        idle = want_idle;
-
-        // ---- Режим
-        if (idle) {
-            rp.brightness = idle_fx.brightness();
-            rp.ramp = true;
-            idle_fx.step(now, frame.up);
-        } else {
-            if (!mode_entered) {
-                modes[mode]->enter(frame);
-                mode_entered = true;
-            }
-            modes[mode]->update(frame, rp);
-        }
+        modes[mode]->update(frame, rp);
 
         // ---- Рендер
         if (rp.ramp) {
@@ -261,8 +254,10 @@ static void task_cube(void *) {
 extern "C" void app_main(void) {
     power_hold_on();
     settings_init();
+    tunables_load();
     button_init();
     leds_init();
+    web_init();
 #if LED_MAP_TEST
     button_start_task();
     led_map_test_start();

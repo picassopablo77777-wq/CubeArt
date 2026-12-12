@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CubeArt</title>
+<style>
+:root{--bg:#101216;--card:#1a1d23;--line:#2a2e36;--text:#e8eaee;--dim:#9198a4;--acc:#8b7cff;--ok:#3ecf8e;--err:#ff6b6b}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:15px/1.4 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;padding:16px;max-width:640px;margin:0 auto}
+h1{font-size:22px;margin:4px 0 2px;display:flex;align-items:center;gap:10px}
+h1 .cube{width:22px;height:22px;border-radius:5px;background:conic-gradient(from var(--a,0deg),#ff5a5a,#ffd34d,#5cff8d,#4dc3ff,#a35bff,#ff5a5a);animation:spin 6s linear infinite}
+@property --a{syntax:'<angle>';inherits:false;initial-value:0deg}
+@keyframes spin{to{--a:360deg}}
+.sub{color:var(--dim);font-size:13px;margin-bottom:16px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;margin-bottom:12px;overflow:hidden}
+.card>summary,.card>.head{padding:14px 16px;font-weight:600;cursor:pointer;list-style:none;display:flex;justify-content:space-between;align-items:center}
+.card>summary::-webkit-details-marker{display:none}
+.card>summary::after{content:'›';color:var(--dim);font-size:20px;transition:transform .2s}
+.card[open]>summary::after{transform:rotate(90deg)}
+.body{padding:0 16px 14px}
+.modes{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px;padding:0 16px 16px}
+.modes button{padding:12px 8px;border-radius:10px;border:1px solid var(--line);background:#22262d;color:var(--text);font:inherit;cursor:pointer}
+.modes button.on{border-color:var(--acc);background:#2b2750;box-shadow:0 0 0 1px var(--acc) inset}
+.p{padding:10px 0;border-top:1px solid var(--line)}
+.p:first-child{border-top:0}
+.p .top{display:flex;justify-content:space-between;gap:10px;align-items:baseline}
+.p label{font-size:14px}
+.p .val{font-variant-numeric:tabular-nums;color:var(--acc);white-space:nowrap;font-size:14px}
+.p .val button{background:none;border:0;color:var(--dim);cursor:pointer;font-size:13px;padding:0 0 0 6px}
+input[type=range]{width:100%;margin:8px 0 0;accent-color:var(--acc);height:28px}
+.btn{padding:11px 14px;border-radius:10px;border:1px solid var(--line);background:#22262d;color:var(--text);font:inherit;cursor:pointer}
+.btn.primary{background:var(--acc);border-color:var(--acc);color:#fff}
+.btn:disabled{opacity:.5}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.bar{height:8px;background:#22262d;border-radius:4px;overflow:hidden;margin-top:10px;display:none}
+.bar>div{height:100%;width:0;background:var(--acc);transition:width .2s}
+.msg{font-size:14px;margin-top:8px;min-height:1em}
+.msg.ok{color:var(--ok)}.msg.err{color:var(--err)}
+.hint{color:var(--dim);font-size:13px;margin:4px 0 10px}
+input[type=file]{color:var(--dim);max-width:100%}
+#toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:#2b2750;border:1px solid var(--acc);padding:10px 16px;border-radius:10px;font-size:14px;opacity:0;transition:opacity .3s;pointer-events:none}
+#toast.show{opacity:1}
+</style>
+</head>
+<body>
+<h1><span class="cube"></span>CubeArt</h1>
+<div class="sub" id="ver">Підключення…</div>
+
+<div class="card">
+  <div class="head">Режим</div>
+  <div class="modes" id="modes"></div>
+</div>
+
+<div id="groups"></div>
+
+<details class="card">
+  <summary>Оновлення прошивки</summary>
+  <div class="body">
+    <p class="hint">Оберіть файл <b>kubeLed.bin</b> (після <code>idf.py build</code> він у папці <code>build</code>). Налаштування збережуться. Після оновлення кубик перезавантажиться, і Wi‑Fi увімкнеться знову сам.</p>
+    <div class="row">
+      <input type="file" id="fw" accept=".bin">
+      <button class="btn primary" id="upload" disabled>Оновити</button>
+    </div>
+    <div class="bar" id="bar"><div></div></div>
+    <div class="msg" id="otamsg"></div>
+  </div>
+</details>
+
+<details class="card">
+  <summary>Інше</summary>
+  <div class="body">
+    <p class="hint">Wi‑Fi вмикається і вимикається потрійним натисканням кнопки кубика.</p>
+    <div class="row">
+      <button class="btn" id="reset">Усі налаштування — за замовчуванням</button>
+      <button class="btn" id="wifioff">Вимкнути Wi‑Fi</button>
+    </div>
+  </div>
+</details>
+
+<div id="toast"></div>
+
+<script>
+const MODE_NAMES={gravity:'Гравітація',lamp:'Лампа',rainbow:'Веселка',yesno:'Так / Ні',dice:'Кубик',backgammon:'Нарди',snake:'Змійка',level:'Рівень',liquid:'Рідина'};
+const GROUPS=[
+  ['rainbow','Веселка','Швидкість, кількість кольорів і рух градієнта.'],
+  ['general','Загальні',''],
+  ['levels','Рівні яскравості','Лампа і Веселка: рівень обирається переворотом кубика з грані на грань.'],
+  ['gravity','Гравітація',''],
+  ['yesno','Так / Ні',''],
+  ['flip','Перемикання рівня переворотом',''],
+  ['wifi','Wi‑Fi','']
+];
+const $=s=>document.querySelector(s);
+let state=null;
+
+function toast(t){const e=$('#toast');e.textContent=t;e.classList.add('show');clearTimeout(e._t);e._t=setTimeout(()=>e.classList.remove('show'),1800)}
+function fmt(v,step){const d=step<1?Math.min(3,Math.max(0,-Math.floor(Math.log10(step)+1e-9))):0;return (+v).toFixed(d)}
+async function post(url){const r=await fetch(url,{method:'POST'});if(!r.ok)throw new Error(await r.text());return r}
+
+// Повзунок шле значення не частіше ніж раз на 80 мс, і завжди — останнє
+const pending={},timers={};
+function sendParam(k,v){
+  pending[k]=v;
+  if(timers[k])return;
+  const go=()=>{const val=pending[k];delete pending[k];
+    post(`/api/set?k=${k}&v=${val}`).catch(()=>toast('Не вдалося зберегти'));
+    timers[k]=setTimeout(()=>{timers[k]=null;if(k in pending)go()},80)};
+  go();
+}
+
+function renderModes(){
+  const box=$('#modes');box.innerHTML='';
+  state.modes.forEach((m,i)=>{const b=document.createElement('button');
+    b.textContent=MODE_NAMES[m]||m;b.className=i==state.mode?'on':'';
+    b.onclick=async()=>{try{await post('/api/mode?i='+i);state.mode=i;renderModes()}catch(e){toast('Помилка')}};
+    box.appendChild(b)});
+}
+
+function renderParams(){
+  const root=$('#groups');root.innerHTML='';
+  for(const [g,title,hint] of GROUPS){
+    const ps=state.params.filter(p=>p.group==g);if(!ps.length)continue;
+    const d=document.createElement('details');d.className='card';if(g=='rainbow')d.open=true;
+    d.innerHTML=`<summary>${title}</summary><div class="body">${hint?`<p class="hint">${hint}</p>`:''}</div>`;
+    const body=d.querySelector('.body');
+    for(const p of ps){
+      const row=document.createElement('div');row.className='p';
+      row.innerHTML=`<div class="top"><label for="p_${p.key}"></label><span class="val"><span></span><button title="За замовчуванням">↺</button></span></div>
+        <input type="range" id="p_${p.key}" min="${p.min}" max="${p.max}" step="${p.step}" value="${p.value}">`;
+      row.querySelector('label').textContent=p.label;
+      const out=row.querySelector('.val span'),inp=row.querySelector('input');
+      const show=v=>out.textContent=fmt(v,p.step)+(p.unit?' '+p.unit:'');
+      show(p.value);
+      inp.oninput=()=>{show(inp.value);p.value=+inp.value;sendParam(p.key,inp.value)};
+      row.querySelector('button').onclick=()=>{inp.value=p.def;inp.oninput()};
+      body.appendChild(row);
+    }
+    root.appendChild(d);
+  }
+}
+
+async function load(){
+  try{
+    const r=await fetch('/api/state');state=await r.json();
+    $('#ver').textContent=`Прошивка ${state.version} · ${state.built} · ${state.partition}`;
+    renderModes();renderParams();
+  }catch(e){$('#ver').textContent='Немає зв\'язку з кубиком';setTimeout(load,2000)}
+}
+
+$('#reset').onclick=async()=>{if(!confirm('Скинути всі налаштування до стандартних?'))return;
+  try{await post('/api/reset');await load();toast('Скинуто')}catch(e){toast('Помилка')}};
+$('#wifioff').onclick=async()=>{if(!confirm('Вимкнути Wi‑Fi? Увімкнути знову — потрійне натискання кнопки.'))return;
+  try{await post('/api/wifi_off')}catch(e){} $('#ver').textContent='Wi‑Fi вимкнено'};
+
+const fw=$('#fw'),up=$('#upload'),bar=$('#bar'),msg=$('#otamsg');
+fw.onchange=()=>{up.disabled=!fw.files.length;msg.textContent='';msg.className='msg'};
+up.onclick=()=>{
+  const f=fw.files[0];if(!f)return;
+  up.disabled=true;fw.disabled=true;bar.style.display='block';msg.className='msg';msg.textContent='Завантаження…';
+  const x=new XMLHttpRequest();x.open('POST','/api/ota');
+  x.upload.onprogress=e=>{if(e.lengthComputable){const p=Math.round(e.loaded/e.total*100);bar.firstChild.style.width=p+'%';msg.textContent=`Завантаження… ${p}%`}};
+  x.onload=()=>{
+    if(x.status==200){msg.className='msg ok';msg.textContent='Готово! Кубик перезавантажується…';waitBack()}
+    else{msg.className='msg err';msg.textContent='Помилка: '+(x.responseText||x.status);up.disabled=false;fw.disabled=false}
+  };
+  x.onerror=()=>{msg.className='msg err';msg.textContent='З\'єднання обірвалось. Спробуйте ще раз.';up.disabled=false;fw.disabled=false};
+  x.send(f);
+};
+function waitBack(){
+  let n=0;const t=setInterval(async()=>{n++;
+    try{const r=await fetch('/api/state',{cache:'no-store'});if(r.ok){clearInterval(t);state=await r.json();
+      msg.textContent='Оновлено. Прошивка '+state.version+' · '+state.built;load()}}catch(e){}
+    if(n>40){clearInterval(t);msg.className='msg err';msg.textContent='Кубик не відповідає. Можливо, телефон відключився від його мережі — підключіться знову.'}
+  },1500);
+}
+load();
+</script>
+</body>
+</html>

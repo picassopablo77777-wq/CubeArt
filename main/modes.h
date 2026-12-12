@@ -135,7 +135,7 @@ private:
     LampSettings lamp_ = {380, 2};
     float hue_ = 380;
     Quat q_prev_ = {1, 0, 0, 0};
-    FaceTracker tracker_;
+    FlipSelector flip_;
     uint32_t level_shown_until_ms_ = 0, changed_ms_ = 0;
     bool dirty_ = false;
 };
@@ -151,6 +151,25 @@ public:
 
 private:
     Vec3 down_ = {0, 0, -1};
+};
+
+// Веселка: градієнт по всьому кубику; кольори випадково переливаються по колу,
+// напрямок градієнта плавно змінюється. Яскравість — переворотом з грані на грань.
+class RainbowMode : public Mode {
+public:
+    const char *name() const override { return "rainbow"; }
+    Color color() const override { return {255, 0, 255}; }
+    void enter(const Frame &f) override;
+    void update(const Frame &f, RenderParams &out) override;
+
+private:
+    // Фази (радіани) рівномірних рухів: відтінок, обертання і нахил градієнта, його ширина
+    float phase_hue_ = 0, phase_az_ = 0, phase_el_ = 0, phase_spread_ = 0;
+    uint32_t last_ms_ = 0;
+    uint8_t level_ = 3;
+    FlipSelector flip_;
+    uint32_t level_shown_until_ms_ = 0, changed_ms_ = 0;
+    bool dirty_ = false;
 };
 
 // Жидкость: вода держит горизонт и плещется

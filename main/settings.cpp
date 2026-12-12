@@ -3,6 +3,7 @@
 #include "esp_log.h"
 #include "nvs.h"
 #include "nvs_flash.h"
+#include "leds.h"
 
 static const char *TAG = "settings";
 static const char *NS = "cube";
@@ -20,6 +21,7 @@ void settings_init() {
 }
 
 bool settings_load_mode(uint8_t *mode) {
+    FlashGuard guard;
     nvs_handle_t h;
     if (nvs_open(NS, NVS_READONLY, &h) != ESP_OK) return false;
     esp_err_t err = nvs_get_u8(h, KEY_MODE, mode);
@@ -28,6 +30,7 @@ bool settings_load_mode(uint8_t *mode) {
 }
 
 void settings_save_mode(uint8_t mode) {
+    FlashGuard guard;
     nvs_handle_t h;
     if (nvs_open(NS, NVS_READWRITE, &h) != ESP_OK) return;
     uint8_t old;
@@ -40,6 +43,7 @@ void settings_save_mode(uint8_t mode) {
 }
 
 static bool load_blob(const char *key, void *out, size_t size) {
+    FlashGuard guard;
     nvs_handle_t h;
     if (nvs_open(NS, NVS_READONLY, &h) != ESP_OK) return false;
     size_t len = size;
@@ -49,6 +53,7 @@ static bool load_blob(const char *key, void *out, size_t size) {
 }
 
 static void save_blob(const char *key, const void *data, size_t size) {
+    FlashGuard guard;
     nvs_handle_t h;
     if (nvs_open(NS, NVS_READWRITE, &h) != ESP_OK) return;
     nvs_set_blob(h, key, data, size);
@@ -59,7 +64,11 @@ static void save_blob(const char *key, const void *data, size_t size) {
 bool settings_load_lamp(LampSettings *out) { return load_blob("lamp", out, sizeof(*out)); }
 void settings_save_lamp(const LampSettings &lamp) { save_blob("lamp", &lamp, sizeof(lamp)); }
 
+bool settings_load_rainbow_level(uint8_t *level) { return load_blob("rainbow", level, 1); }
+void settings_save_rainbow_level(uint8_t level) { save_blob("rainbow", &level, 1); }
+
 bool settings_load_imu_offsets(ImuOffsets *out) {
+    FlashGuard guard;
     nvs_handle_t h;
     if (nvs_open(NS, NVS_READONLY, &h) != ESP_OK) return false;
     size_t len = sizeof(*out);
@@ -69,6 +78,7 @@ bool settings_load_imu_offsets(ImuOffsets *out) {
 }
 
 void settings_save_imu_offsets(const ImuOffsets &offsets) {
+    FlashGuard guard;
     nvs_handle_t h;
     if (nvs_open(NS, NVS_READWRITE, &h) != ESP_OK) return;
     nvs_set_blob(h, KEY_IMU, &offsets, sizeof(offsets));

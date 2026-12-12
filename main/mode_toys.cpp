@@ -5,7 +5,6 @@
 
 // ================================================================== Лампа ====
 
-static const uint8_t LAMP_BRIGHT[FACES_COUNT] = LAMP_LEVELS;
 
 static Color lamp_color(float hue) {
     if (hue >= 360.0f) return {255, 150, 60};   // тёплый белый (ночник)
@@ -16,7 +15,7 @@ void LampMode::enter(const Frame &f) {
     if (!settings_load_lamp(&lamp_) || lamp_.hue >= 420 || lamp_.level >= FACES_COUNT) lamp_ = {380, 2};
     hue_ = lamp_.hue;
     q_prev_ = f.q;
-    tracker_.reset();
+    flip_.reset();
     dirty_ = false;
 }
 
@@ -36,12 +35,12 @@ void LampMode::update(const Frame &f, RenderParams &out) {
         changed_ms_ = now;
     }
 
-    // Яркость: какой гранью вверх лежит лампа
-    if (tracker_.update(f.up, now) && tracker_.stable() >= 0) {
-        uint8_t level = tracker_.stable();
+    // Яскравість: явний переворот з грані на грань (на підставці на куті не змінюється)
+    uint8_t level;
+    if (flip_.update(f.up, now, &level)) {
+        level_shown_until_ms_ = now + 1200;             // показуємо рівень навіть якщо він той самий
         if (level != lamp_.level) {
             lamp_.level = level;
-            level_shown_until_ms_ = now + 1200;
             dirty_ = true;
             changed_ms_ = now;
         }
@@ -56,7 +55,7 @@ void LampMode::update(const Frame &f, RenderParams &out) {
     Color c = lamp_color(hue_);
     if ((int32_t)(level_shown_until_ms_ - now) > 0) draw_digit_all_faces(lamp_.level + 1, c);
     else fill_all_faces(c);
-    out.brightness = LAMP_BRIGHT[lamp_.level];
+    out.brightness = lamp_level(lamp_.level);
     out.ramp = true;
 }
 

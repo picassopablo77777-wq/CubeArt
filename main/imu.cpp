@@ -69,17 +69,24 @@ bool imu_read(ImuSample *out) {
         resets++;
         return false;
     }
-    // Не целое число пакетов: DMP как раз дописывает пакет. Ждём пару кадров;
-    // если не выровнялось — поток сдвинут, и дальше читался бы мусор: сброс.
+    // Не целое число пакетов: DMP как раз дописывает пакет в конец FIFO.
+    // DMP пишет на 200 Гц, мы читаем раз в 10 мс, часы немного расходятся —
+    // поэтому раз в несколько секунд чтение несколько кадров подряд попадает
+    // на запись. Это нормально: читаем только целые пакеты, недописанный
+    // остаётся в FIFO. Настоящий сдвиг потока ловит проверка кватерниона ниже;
+    // сброс по невыровненности — только если она держится долго.
     if (count % packet_size) {
-        if (++misaligned < 3) return false;
-        ESP_LOGW(TAG, "FIFO не выровнен (%d байт), сброс", count);
-        mpu.resetFIFO();
+        if (++misaligned >= 100) {  // ~1 с подряд — поток действительно сдвинут
+            ESP_LOGW(TAG, "FIFO не выровнен (%d байт), сброс", count);
+            mpu.resetFIFO();
+            misaligned = 0;
+            resets++;
+            return false;
+        }
+        count -= count % packet_size;
+    } else {
         misaligned = 0;
-        resets++;
-        return false;
     }
-    misaligned = 0;
     while (count >= packet_size) {  // берём самый свежий пакет
         mpu.getFIFOBytes(fifo, packet_size);
         count -= packet_size;

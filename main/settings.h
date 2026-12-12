@@ -19,5 +19,8 @@ struct LampSettings {
 bool settings_load_lamp(LampSettings *out);
 void settings_save_lamp(const LampSettings &lamp);
 
+bool settings_load_rainbow_level(uint8_t *level);
+void settings_save_rainbow_level(uint8_t level);
+
 bool settings_load_imu_offsets(ImuOffsets *out);
 void settings_save_imu_offsets(const ImuOffsets &offsets);

@@ -12,7 +12,8 @@ static const Vec3 WORLD_DIRS[FACES_COUNT] = {
     {0, 1, 0},  {0, -1, 0},   // вправо, влево
 };
 
-static const float DEADZONE_COS = cosf(GRAVITY_DEADZONE_DEG * (float)M_PI / 180.0f);
+// Мертва зона береться з налаштувань щокадру (її можна міняти з веб-інтерфейсу)
+#define DEADZONE_COS cosf(GRAVITY_DEADZONE_DEG * (float)M_PI / 180.0f)
 
 // Палитра в линейной яркости (считается один раз: на C3 нет FPU, powf дорогой)
 static float palette_linear[FACES_COUNT][3];
@@ -43,12 +44,13 @@ void GravityMode::update(const Frame &f, RenderParams &out) {
     Vec3 local[FACES_COUNT];
     for (int w = 0; w < FACES_COUNT; w++) local[w] = rotate_vector(WORLD_DIRS[w], inv);
 
+    const float deadzone_cos = DEADZONE_COS;
     for (int i = 0; i < FACES_COUNT; i++) {
         float weights[FACES_COUNT];
         float total = 0.0f;
         for (int w = 0; w < FACES_COUNT; w++) {
             float d = vec_dot(face_normal(i), local[w]);
-            if (d > DEADZONE_COS)  weights[w] = 1000.0f;     // мёртвая зона: чистый цвет
+            if (d > deadzone_cos)  weights[w] = 1000.0f;     // мёртвая зона: чистый цвет
             else if (d > 0.0f)     weights[w] = d * d * d * d;
             else                   weights[w] = 0.0f;
             total += weights[w];

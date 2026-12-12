@@ -3,6 +3,10 @@
 #include <math.h>
 #include <string.h>
 #include "esp_check.h"
+#include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
 #include "led_strip.h"
 
 Color target_leds[TOTAL_LEDS];
@@ -31,38 +35,86 @@ inline uint8_t to_u8(float v) {
     return (uint8_t)(v + 0.5f);
 }
 
-ColorF dither_err[TOTAL_LEDS];     // накопленная дробная часть (временной дизеринг)
+// ---------------------------------------------------------------- Виведення
+// Мерехтіння на малій яскравості: раніше тут був часовий дизеринг — сусідні рівні
+// чергувались (3,4,3,4…), щоб отримати 3.5. На низькій яскравості крок 3→4 — це
+// +33 %, і таке чергування, накладаючись на власну ШІМ світлодіодів WS2812, око
+// бачить як мерехтіння (на будь-якій частоті оновлення). Тому дизерингу немає:
+// кожен канал показує стале ціле значення і змінюється лише тоді, коли колір
+// справді зрушив більш ніж на півступеньки (гістерезис) — без «тремтіння» на межі.
+// Стрічку перезаписуємо постійно, навіть якщо нічого не змінилось: якщо кадр
+// зіпсується (переривання Wi‑Fi затримали передачу — засвічуються випадкові
+// світлодіоди), наступний за кілька мілісекунд його виправить. Однакові дані
+// мерехтіння не дають — його давало саме чергування рівнів.
 
-// На яркости заставок (10–25) у диода всего 10–25 ступенек: плавные затухания
-// идут рывками, тёмные оттенки уезжают в другой цвет, а тусклое просто гаснет.
-// Дробную часть копим и отдаём в следующих кадрах: глаз усредняет 3 и 4 в 3.5.
-// Ниже одной ступеньки не дизерим — мигание 0/1 на 30–50 Гц уже заметно.
-inline uint8_t dithered(float v, float *err) {
-    if (v < 1.0f) {
-        *err = 0;
-        return v >= 0.5f ? 1 : 0;
-    }
-    v += *err;
-    uint8_t out = to_u8(v);
-    *err = v - out;
-    if (*err > 0.5f) *err = 0.5f;
-    if (*err < -0.5f) *err = -0.5f;
-    return out;
+constexpr int REFRESH_MS = 6;                   // ~166 разів на секунду
+constexpr float OUT_SMOOTH = 0.45f;             // дотягування між кадрами режимів
+constexpr float HYSTERESIS = 0.65f;             // >0.5: значення на межі не стрибає туди-сюди
+
+SemaphoreHandle_t flash_mutex = nullptr;   // див. FlashGuard у leds.h
+SemaphoreHandle_t out_mutex = nullptr;     // захищає out_target / out_snap
+ColorF out_target[TOTAL_LEDS];     // що показати, 0..255 в лінійній яскравості (вже з яскравістю)
+bool out_snap = false;             // показати миттєво, без дотягування
+
+ColorF shown[TOTAL_LEDS];          // плавне значення (задача виведення)
+uint8_t sent[TOTAL_LEDS][3];       // що зараз реально на стрічці
+
+// Ціле значення каналу з гістерезисом: змінюємо, лише коли відійшли далеко
+inline uint8_t quantize(float v, uint8_t prev, bool snap) {
+    if (v < 0.35f) return 0;                    // зовсім тьмяне — гасимо
+    if (!snap && fabsf(v - prev) < HYSTERESIS) return prev;
+    return to_u8(v);
 }
 
-void push_to_strip(float brightness) {
+// Передача кадру між задачами. Важливо: НЕ через критичну секцію (вона вимикає
+// переривання). У ESP32-C3 немає FPU, і 162 множення float займають ~100 мкс —
+// стільки переривання, що дописує дані на стрічку, чекати не може, і окремі
+// світлодіоди отримували сміття (сильно блимали). Тому рахуємо заздалегідь,
+// а під м'ютексом (переривання працюють) лише копіюємо готовий масив.
+void publish(float brightness, bool snap) {
+    static ColorF next[TOTAL_LEDS];
     for (int i = 0; i < TOTAL_LEDS; i++) {
-        led_strip_set_pixel(strip, i,
-                            dithered(current_leds[i].r * brightness, &dither_err[i].r),
-                            dithered(current_leds[i].g * brightness, &dither_err[i].g),
-                            dithered(current_leds[i].b * brightness, &dither_err[i].b));
+        next[i] = {current_leds[i].r * brightness, current_leds[i].g * brightness,
+                   current_leds[i].b * brightness};
     }
-    led_strip_refresh(strip);
+    xSemaphoreTake(out_mutex, portMAX_DELAY);
+    memcpy(out_target, next, sizeof(out_target));
+    if (snap) out_snap = true;
+    xSemaphoreGive(out_mutex);
+}
+
+void task_leds(void *) {
+    static ColorF target[TOTAL_LEDS];
+    TickType_t wake = xTaskGetTickCount();
+    while (true) {
+        xSemaphoreTake(out_mutex, portMAX_DELAY);
+        memcpy(target, out_target, sizeof(target));
+        bool snap = out_snap;
+        out_snap = false;
+        xSemaphoreGive(out_mutex);
+
+        float k = snap ? 1.0f : OUT_SMOOTH;
+        for (int i = 0; i < TOTAL_LEDS; i++) {
+            shown[i].r += (target[i].r - shown[i].r) * k;
+            shown[i].g += (target[i].g - shown[i].g) * k;
+            shown[i].b += (target[i].b - shown[i].b) * k;
+            uint8_t r = quantize(shown[i].r, sent[i][0], snap);
+            uint8_t g = quantize(shown[i].g, sent[i][1], snap);
+            uint8_t b = quantize(shown[i].b, sent[i][2], snap);
+            sent[i][0] = r; sent[i][1] = g; sent[i][2] = b;
+            led_strip_set_pixel(strip, i, r, g, b);
+        }
+        xSemaphoreTake(flash_mutex, portMAX_DELAY);   // не під час роботи з flash
+        led_strip_refresh(strip);
+        xSemaphoreGive(flash_mutex);
+        vTaskDelayUntil(&wake, pdMS_TO_TICKS(REFRESH_MS));
+    }
 }
 
 } // namespace
 
 void leds_init() {
+    out_mutex = xSemaphoreCreateMutex();
     for (int i = 0; i < 256; i++) gamma_lut[i] = powf(i / 255.0f, LED_GAMMA);
 
     led_strip_config_t s_cfg;
@@ -75,8 +127,24 @@ void leds_init() {
     led_strip_rmt_config_t r_cfg;
     memset(&r_cfg, 0, sizeof(r_cfg));
     r_cfg.resolution_hz = 10 * 1000 * 1000;
-
-    ESP_ERROR_CHECK(led_strip_new_rmt_device(&s_cfg, &r_cfg, &strip));
+    // Уся пам'ять RMT (4 блоки × 48) під стрічку: буфер на 8 світлодіодів, тож
+    // переривання Wi‑Fi (до ~120 мкс) не встигають «зірвати» передачу
+    // Якщо драйвер не дасть стільки — пробуємо менше, аж до стандартного
+    const size_t sizes[] = {192, 96, 0};
+    esp_err_t err = ESP_FAIL;
+    for (size_t s : sizes) {
+        r_cfg.mem_block_symbols = s;
+        err = led_strip_new_rmt_device(&s_cfg, &r_cfg, &strip);
+        if (err == ESP_OK) {
+            ESP_LOGI("leds", "буфер RMT: %d символів", (int)s);
+            break;
+        }
+    }
+    ESP_ERROR_CHECK(err);
+    led_strip_clear(strip);
+    flash_mutex = xSemaphoreCreateMutex();
+    // Пріоритет вищий за задачу куба: оновлення стрічки йдуть рівно
+    xTaskCreate(task_leds, "leds", 3072, NULL, 7, NULL);
     leds_off();
 }
 
@@ -89,15 +157,23 @@ void leds_render(float brightness, bool snap) {
         current_leds[i].g += (gamma_lut[target_leds[i].g] - current_leds[i].g) * k;
         current_leds[i].b += (gamma_lut[target_leds[i].b] - current_leds[i].b) * k;
     }
-    push_to_strip(brightness);
+    publish(brightness, snap);
 }
 
 void leds_show_now(float brightness) { leds_render(brightness, true); }
 
+void leds_flash_lock() {
+    if (flash_mutex) xSemaphoreTake(flash_mutex, portMAX_DELAY);
+}
+void leds_flash_unlock() {
+    if (flash_mutex) xSemaphoreGive(flash_mutex);
+}
+
 void leds_off() {
     fill_all_faces(BLACK);
     memset(current_leds, 0, sizeof(current_leds));
-    led_strip_clear(strip);
+    publish(0, true);
+    vTaskDelay(pdMS_TO_TICKS(2 * REFRESH_MS + 2));   // дочекатися, поки задача погасить стрічку
 }
 
 // ------------------------------------------------------------------ Рисование

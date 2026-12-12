@@ -42,6 +42,23 @@ int pixel_neighbors(int pixel, int out[8]);
 // Грань, которая смотрит вверх (up — вектор «вверх» в координатах куба), или -1
 int face_up(Vec3 up, float min_cos = FACE_UP_COS);
 
+// Перемикання рівня яскравості явним переворотом з однієї грані на іншу.
+// Рівень = номер грані, що опинилась зверху після перевороту (0..5).
+// Якщо кубик просто поставили гранню вгору (або на кут) — нічого не змінюється.
+class FlipSelector {
+public:
+    // Повертає true, коли вибрано новий рівень (*level)
+    bool update(Vec3 up, uint32_t now_ms, uint8_t *level);
+    void reset() { last_face_ = candidate_ = -1; on_face_ = false; }
+
+private:
+    int last_face_ = -1;        // остання грань, що стійко була зверху
+    bool on_face_ = false;      // зараз стоїть на last_face_
+    uint32_t left_ms_ = 0;      // коли зійшли з last_face_
+    int candidate_ = -1;
+    uint32_t since_ms_ = 0;
+};
+
 // Грань сверху с защитой от дребезга
 class FaceTracker {
 public:
